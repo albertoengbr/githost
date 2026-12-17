@@ -15,10 +15,13 @@ git push origin {{.Repo.DefaultBranch}}</pre>
     access token as the password (user menu → Tokens; the token needs the
     <code>repo:read</code> and <code>repo:write</code> scopes). The account password is
     not accepted by git.</p>
+  {{if .CloneSSH}}<p class="muted">Over SSH (registered key required):
+    <code>{{.CloneSSH}}</code></p>{{end}}
 </div>
 {{else}}
 <div class="clone-url" aria-label="Clone URL">
-  <input type="text" readonly value="{{.CloneHTTP}}" aria-label="Clone URL">
+  <input type="text" readonly value="{{.CloneHTTP}}" aria-label="Clone URL (HTTPS)">
+  {{if .CloneSSH}}<input type="text" readonly value="{{.CloneSSH}}" aria-label="Clone URL (SSH)">{{end}}
 </div>
 
 <div class="latest-commit">

@@ -429,6 +429,8 @@ body:has(#theme-toggle:checked) {
 /* Clone URL box. */
 .clone-url { display: flex; gap: .4rem; margin: .8rem 0; }
 .clone-url input {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-family: ui-monospace, Consolas, monospace;
   font-size: .85rem;

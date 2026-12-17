@@ -2,7 +2,9 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"path"
 	"strings"
@@ -112,10 +114,14 @@ func (h *Handler) repoHome(w http.ResponseWriter, r *http.Request) {
 		ReadmeName string
 		ReadmeHTML template.HTML
 		CloneHTTP  string
+		CloneSSH   string
 	}{pageData: pd, Repo: rc.view, ActiveTab: "code", CanManage: rc.canManage,
 		Ref: rc.repo.DefaultBranch}
 
 	data.CloneHTTP = httpx.CloneURL(r, rc.repo.Owner, rc.repo.Name)
+	if h.deps.SSHEnabled {
+		data.CloneSSH = sshCloneURL(r, h.deps.SSHPort, rc.repo.Owner, rc.repo.Name)
+	}
 
 	latest, err := h.deps.Git.Log(ctx, rc.diskPath, "refs/heads/"+rc.repo.DefaultBranch, 0, 1)
 	if err != nil || len(latest) == 0 {
@@ -271,6 +277,20 @@ func (h *Handler) repoBlob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.render(w, http.StatusOK, "repo_blob.tmpl", data)
+}
+
+// sshCloneURL builds the SSH clone URL for a repository. The host comes
+// from the request (the configured SSH address is a bind address, not
+// something a client can connect to).
+func sshCloneURL(r *http.Request, sshPort int, owner, name string) string {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if sshPort <= 0 {
+		sshPort = 22
+	}
+	return fmt.Sprintf("ssh://git@%s:%d/%s/%s.git", host, sshPort, owner, name)
 }
 
 // blobLine is one numbered source line in the blob view.

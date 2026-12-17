@@ -26,8 +26,9 @@ func (h *Handler) keysPage(w http.ResponseWriter, r *http.Request) {
 	}
 	data := struct {
 		pageData
-		Keys []*store.SSHKey
-	}{pageData: pd, Keys: keys}
+		Keys       []*store.SSHKey
+		SSHEnabled bool
+	}{pageData: pd, Keys: keys, SSHEnabled: h.deps.SSHEnabled}
 	h.render(w, http.StatusOK, "settings_keys.tmpl", data)
 }
 

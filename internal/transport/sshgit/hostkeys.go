@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/crypto/ssh"
+
+	"githost.dev/githost/internal/security"
 )
 
 // loadOrGenerateHostKey returns the ed25519 host key for this instance,
@@ -40,7 +42,7 @@ func loadOrGenerateHostKey(dir string) (ssh.Signer, error) {
 		return nil, fmt.Errorf("encode host key: %w", err)
 	}
 	encoded := pem.EncodeToMemory(block)
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+	if err := security.WritePrivateFile(path, encoded); err != nil {
 		return nil, fmt.Errorf("persist host key: %w", err)
 	}
 	return ssh.ParsePrivateKey(encoded)

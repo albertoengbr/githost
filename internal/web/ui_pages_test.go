@@ -287,6 +287,51 @@ func TestEmptyRepoCommitsRendersOnboarding(t *testing.T) {
 	}
 }
 
+// TestSSHKeyPageWarnsWhenTransportDisabled: keys can be registered even
+// with the SSH transport off, so the page must say they cannot be used.
+func TestSSHKeyPageWarnsWhenTransportDisabled(t *testing.T) {
+	h := newHarness(t)
+	h.createUser("alice", "correct-password-1")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	if page := h.get("/settings/keys"); !strings.Contains(page, "SSH transport is disabled") {
+		t.Fatal("keys page does not warn that SSH is disabled")
+	}
+
+	// With the transport enabled the warning disappears.
+	on := newHarness(t, func(d *Deps) { d.SSHEnabled = true; d.SSHPort = 2222 })
+	on.createUser("alice", "correct-password-1")
+	if code := on.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	if page := on.get("/settings/keys"); strings.Contains(page, "SSH transport is disabled") {
+		t.Fatal("keys page warns about SSH although it is enabled")
+	}
+}
+
+// TestSSHCloneURLShownWhenEnabled: the repository page must surface the
+// SSH clone URL when the transport is enabled.
+func TestSSHCloneURLShownWhenEnabled(t *testing.T) {
+	h := newHarness(t, func(d *Deps) { d.SSHEnabled = true; d.SSHPort = 2222 })
+	h.createUser("alice", "correct-password-1")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	form := url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/new")))
+	form.Set("name", "ssh-proj")
+	form.Set("visibility", "public")
+	form.Set("default_branch", "main")
+	h.postForm("/new", form).Body.Close()
+
+	page := h.get("/alice/ssh-proj")
+	want := "ssh://git@127.0.0.1:2222/alice/ssh-proj.git"
+	if !strings.Contains(page, want) {
+		t.Fatalf("repo page missing SSH clone URL %q", want)
+	}
+}
+
 // TestTokenFormDefaultsToPushCapableScopes: the token form used to check
 // repo:read only, so a token created without touching the scopes could
 // clone but every push failed with "token lacks the required scope".

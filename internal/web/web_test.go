@@ -53,7 +53,9 @@ type harness struct {
 
 var harnessUserSeq atomic.Int64
 
-func newHarness(t *testing.T) *harness {
+// newHarness builds a fully wired web UI; opts can adjust the Deps before
+// routes are registered (e.g. to enable the SSH transport).
+func newHarness(t *testing.T, opts ...func(*Deps)) *harness {
 	t.Helper()
 	ctx := context.Background()
 	base := t.TempDir()
@@ -89,7 +91,7 @@ func newHarness(t *testing.T) *harness {
 	}
 
 	mux := http.NewServeMux()
-	_, err = Register(mux, Deps{
+	deps := Deps{
 		Store:          st,
 		Sessions:       session.New(st, time.Hour),
 		CSRF:           csrf.New(secret),
@@ -99,7 +101,11 @@ func newHarness(t *testing.T) *harness {
 		Limiter:        ratelimit.New(5, time.Minute),
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		InstanceSecret: secret,
-	})
+	}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	_, err = Register(mux, deps)
 	if err != nil {
 		t.Fatal(err)
 	}

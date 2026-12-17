@@ -27,6 +27,10 @@ import (
 	"githost.dev/githost/internal/store"
 )
 
+// handshakeTimeout bounds the unauthenticated SSH handshake so idle or
+// malicious connections cannot hold goroutines and limiter slots forever.
+const handshakeTimeout = 30 * time.Second
+
 // Deps wires the SSH transport to the service graph.
 type Deps struct {
 	Store       *store.Store
@@ -111,6 +115,11 @@ func (s *Server) handleConn(conn net.Conn) {
 	ctx := context.Background()
 	defer conn.Close()
 
+	// Bound the unauthenticated handshake: without a deadline, idle or
+	// malicious connections pile up goroutines forever. The deadline is
+	// cleared once the client is authenticated.
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+
 	config := &ssh.ServerConfig{
 		MaxAuthTries: 3,
 		// Public-key authentication only: no password callback means
@@ -142,6 +151,8 @@ func (s *Server) handleConn(conn net.Conn) {
 		s.logger.Info("ssh_auth_failed", "remote", conn.RemoteAddr().String(), "err", err.Error())
 		return
 	}
+	// Authenticated: git transfers may legitimately idle for a long time.
+	_ = conn.SetDeadline(time.Time{})
 	defer sconn.Close()
 
 	s.audit(ctx, sconn, "auth.ssh.login", "", "")
@@ -344,10 +355,16 @@ func (s *Server) serveExec(ctx context.Context, conn *ssh.ServerConn, channel ss
 	if runErr != nil {
 		s.logger.Error("ssh_git_service_failed", "service", service, "err", runErr)
 	}
+	// Report failure honestly: a git process that exited non-zero carries
+	// its code, and an invocation that never ran (input validation, context
+	// cancellation) is still a failure for the client, not success.
 	status := 0
-	var exitErr *git.ExitError
-	if errors.As(runErr, &exitErr) {
-		status = exitErr.Code
+	if runErr != nil {
+		status = 1
+		var exitErr *git.ExitError
+		if errors.As(runErr, &exitErr) {
+			status = exitErr.Code
+		}
 	}
 	s.exit(channel, uint32(status))
 	if runErr == nil {

@@ -60,6 +60,10 @@ type Deps struct {
 	// WebhookAllowedCIDRs opts specific private ranges into the webhook
 	// SSRF guard. Empty means deny all private targets.
 	WebhookAllowedCIDRs []string
+	// SSHEnabled and SSHPort describe the Git-over-SSH transport so pages
+	// can show its clone URL, or warn that stored keys cannot be used.
+	SSHEnabled bool
+	SSHPort    int
 }
 
 // Handler serves the web UI.

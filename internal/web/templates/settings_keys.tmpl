@@ -1,5 +1,12 @@
 {{define "content"}}
 <div class="page-head"><h1>SSH keys</h1></div>
+{{if not .SSHEnabled}}
+<div class="card">
+  <p class="muted">SSH transport is disabled on this instance
+  (<code>server.ssh.enabled</code> is false): keys are stored but cannot be
+  used until it is enabled in <code>githost.yaml</code>.</p>
+</div>
+{{end}}
 <div class="card">
   <h2>Registered keys</h2>
   {{if .Keys}}

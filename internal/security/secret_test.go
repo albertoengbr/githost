@@ -2,7 +2,10 @@ package security
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +50,32 @@ func TestLoadSecretFileRejectsShort(t *testing.T) {
 	}
 	if _, err := LoadSecretFile(path); err == nil {
 		t.Fatal("want error for short secret")
+	}
+}
+
+// TestWriteSecretFilePermissions locks owner-only access: POSIX mode 0600,
+// and on Windows an explicit DACL without inherited ACEs (os.WriteFile mode
+// bits are ignored there).
+func TestWriteSecretFilePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.key")
+	if err := WriteSecretFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command("icacls", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("icacls: %v\n%s", err, out)
+		}
+		if strings.Contains(string(out), "(I)") {
+			t.Fatalf("secret file keeps inherited ACEs:\n%s", out)
+		}
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("secret file mode = %o, want 600", perm)
 	}
 }

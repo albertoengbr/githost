@@ -213,6 +213,8 @@ func Start(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Serve
 				Events:              eventBus,
 				InstanceSecret:      secret,
 				WebhookAllowedCIDRs: cfg.Webhooks.AllowedCIDRs,
+				SSHEnabled:          cfg.Server.SSH.Enabled,
+				SSHPort:             cfg.Server.SSH.Port,
 			}); err != nil {
 				registerErr = err
 				return

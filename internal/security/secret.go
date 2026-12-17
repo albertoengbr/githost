@@ -42,7 +42,7 @@ func WriteSecretFile(path string) error {
 			return fmt.Errorf("create secret directory: %w", err)
 		}
 	}
-	if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
+	if err := WritePrivateFile(path, []byte(secret+"\n")); err != nil {
 		return fmt.Errorf("write secret file: %w", err)
 	}
 	return nil
