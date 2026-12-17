@@ -184,7 +184,8 @@ func TestRepoLifecycleAndPrivacy(t *testing.T) {
 	// Create.
 	r := h.do("POST", "/api/v1/repos", aliceToken,
 		`{"name":"proj","description":"api made","visibility":"private"}`)
-	if r.status != http.StatusCreated || !strings.Contains(r.body, `"name":"proj"`) {
+	if r.status != http.StatusCreated || !strings.Contains(r.body, `"name":"proj"`) ||
+		!strings.Contains(r.body, `"clone_url":"http://`) {
 		t.Fatalf("create: %d %s", r.status, r.body)
 	}
 	// Invalid name.
@@ -216,6 +217,13 @@ func TestRepoLifecycleAndPrivacy(t *testing.T) {
 	// Now the read-only token can see it.
 	if r := h.do("GET", "/api/v1/repos/"+alice+"/proj", readToken, ""); r.status != 200 {
 		t.Fatalf("public get after patch: %d", r.status)
+	}
+
+	// A default branch must exist on disk: symbolic-ref alone accepts any
+	// name, so the handler verifies it first.
+	if r := h.do("PATCH", "/api/v1/repos/"+alice+"/proj", aliceToken, `{"default_branch":"ghost"}`); r.status != http.StatusBadRequest ||
+		!strings.Contains(r.body, "branch does not exist") {
+		t.Fatalf("patch ghost branch: %d %s", r.status, r.body)
 	}
 
 	// Stranger cannot update/delete. The repository is public at this

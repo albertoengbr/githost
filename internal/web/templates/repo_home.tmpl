@@ -11,6 +11,10 @@ echo "# {{$name}}" > README.md
 git add README.md
 git commit -m "initial commit"
 git push origin {{.Repo.DefaultBranch}}</pre>
+  <p class="muted">When git asks for credentials over HTTPS, use your username and an
+    access token as the password (user menu → Tokens; the token needs the
+    <code>repo:read</code> and <code>repo:write</code> scopes). The account password is
+    not accepted by git.</p>
 </div>
 {{else}}
 <div class="clone-url" aria-label="Clone URL">

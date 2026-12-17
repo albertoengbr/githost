@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -360,6 +361,28 @@ func (e *Executor) DefaultBranch(ctx context.Context, dir string) (string, error
 		return "", err
 	}
 	return strings.TrimPrefix(strings.TrimSpace(string(res.Stdout)), "refs/heads/"), nil
+}
+
+// BranchExists reports whether refs/heads/<branch> exists in the
+// repository. symbolic-ref (SetDefaultBranch) happily points HEAD at a
+// nonexistent branch, so callers that accept a user-supplied default branch
+// must check existence first with this.
+func (e *Executor) BranchExists(ctx context.Context, dir, branch string) (bool, error) {
+	if err := ValidateBranchName(branch); err != nil {
+		return false, err
+	}
+	_, err := e.Run(ctx, Options{
+		Args: []string{"rev-parse", "--verify", "--quiet", "refs/heads/" + branch},
+		Dir:  dir,
+	})
+	if err != nil {
+		var exitErr *ExitError
+		if errors.As(err, &exitErr) {
+			return false, nil // rev-parse exits 1 for a missing ref
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // SetDefaultBranch points HEAD at the given branch.

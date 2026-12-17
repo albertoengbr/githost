@@ -118,6 +118,15 @@ func TestScopes(t *testing.T) {
 	if HasScope("repo:read", ScopeRepoWrite) {
 		t.Error("HasScope missing scope = true")
 	}
+	// admin is a superset of the repository scopes.
+	for _, want := range []string{ScopeRepoRead, ScopeRepoWrite, ScopeAdmin} {
+		if !HasScope(ScopeAdmin, want) {
+			t.Errorf("HasScope(admin, %s) = false", want)
+		}
+	}
+	if HasScope(ScopeRepoRead, ScopeAdmin) {
+		t.Error("repo:read must not imply admin")
+	}
 }
 
 func TestParseSSHPublicKey(t *testing.T) {

@@ -85,11 +85,16 @@ func (s *Store) RepositoryByID(ctx context.Context, id int64) (*Repository, erro
 // RepositoryByOwnerAndName resolves "owner/name" to a repository. This is
 // the only sanctioned translation from user-facing names to identities —
 // transports must use the returned UUID, never the name, on disk.
+//
+// Names resolve case-insensitively (a client typing the URL with a different
+// case still reaches the repository, as on other forges); an exact-case row
+// wins when both spellings exist.
 func (s *Store) RepositoryByOwnerAndName(ctx context.Context, owner, name string) (*Repository, error) {
 	row := s.db.QueryRowContext(ctx,
 		"SELECT "+repositoryColumns+
-			" FROM repositories r JOIN users u ON u.id = r.owner_id WHERE u.username = ? AND r.name = ?",
-		NormalizeUsername(owner), name)
+			" FROM repositories r JOIN users u ON u.id = r.owner_id WHERE u.username = ? AND r.name = ? COLLATE NOCASE"+
+			" ORDER BY (r.name = ?) DESC, r.id LIMIT 1",
+		NormalizeUsername(owner), name, name)
 	r, err := scanRepository(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

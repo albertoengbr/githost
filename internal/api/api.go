@@ -21,6 +21,7 @@ import (
 
 	"githost.dev/githost/internal/auth"
 	"githost.dev/githost/internal/git"
+	"githost.dev/githost/internal/httpx"
 	"githost.dev/githost/internal/permissions"
 	"githost.dev/githost/internal/reposervice"
 	"githost.dev/githost/internal/store"
@@ -211,7 +212,7 @@ func (a *API) repoToJSON(r *http.Request, repo *store.Repository) repoJSON {
 		Archived:      repo.IsArchived,
 		CreatedAt:     repo.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:     repo.UpdatedAt.UTC().Format(time.RFC3339),
-		CloneURL:      "http://" + r.Host + "/" + repo.Owner + "/" + repo.Name + ".git",
+		CloneURL:      httpx.CloneURL(r, repo.Owner, repo.Name),
 	}
 }
 
@@ -388,6 +389,17 @@ func (a *API) handleUpdateRepo(w http.ResponseWriter, r *http.Request) {
 	if req.DefaultBranch != nil && *req.DefaultBranch != repo.DefaultBranch {
 		if err := git.ValidateBranchName(*req.DefaultBranch); err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		// symbolic-ref accepts any name, so existence is checked here.
+		exists, err := a.deps.Git.BranchExists(r.Context(), diskPath, *req.DefaultBranch)
+		if err != nil {
+			a.logger.Error("api_branch_check_failed", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal", "internal error")
+			return
+		}
+		if !exists {
+			writeError(w, http.StatusBadRequest, "bad_request", "branch does not exist")
 			return
 		}
 		if err := a.deps.Git.SetDefaultBranch(r.Context(), diskPath, *req.DefaultBranch); err != nil {

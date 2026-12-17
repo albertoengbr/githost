@@ -58,10 +58,15 @@ func ValidateScopes(scopes string) error {
 	return nil
 }
 
-// HasScope reports whether a scopes string contains the wanted scope.
+// HasScope reports whether a scopes string grants the wanted scope. The
+// admin scope is a superset of the repository scopes: a token meant to
+// administer the instance can also fetch and push.
 func HasScope(scopes, want string) bool {
 	for _, scope := range strings.Fields(scopes) {
 		if scope == want {
+			return true
+		}
+		if scope == ScopeAdmin && (want == ScopeRepoRead || want == ScopeRepoWrite) {
 			return true
 		}
 	}

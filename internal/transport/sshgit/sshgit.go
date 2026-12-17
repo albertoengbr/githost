@@ -402,7 +402,7 @@ func (s *Server) auditDenied(ctx context.Context, conn *ssh.ServerConn, target, 
 }
 
 func (s *Server) auditAs(ctx context.Context, conn *ssh.ServerConn, action, target, detail string) {
-	userID, _ := strconv.ParseInt(conn.Permissions.Extensions["user_id"], 10, 10)
+	userID, _ := strconv.ParseInt(conn.Permissions.Extensions["user_id"], 10, 64)
 	if err := s.deps.Store.Audit(ctx, &userID, action, target, detail); err != nil {
 		s.logger.Error("audit_failed", "err", err)
 	}

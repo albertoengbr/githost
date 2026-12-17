@@ -269,3 +269,24 @@ func TestDefaultBranch(t *testing.T) {
 		t.Fatal("invalid branch accepted")
 	}
 }
+
+// TestBranchExists locks the pre-check that SetDefaultBranch cannot do:
+// symbolic-ref points HEAD at a branch even when the ref is missing.
+func TestBranchExists(t *testing.T) {
+	dir := buildFixtureRepo(t)
+	e := newExecutor(t)
+	ctx := context.Background()
+
+	for _, branch := range []string{"main", "dev"} {
+		exists, err := e.BranchExists(ctx, dir, branch)
+		if err != nil || !exists {
+			t.Fatalf("BranchExists(%q) = %v, %v; want true", branch, exists, err)
+		}
+	}
+	if exists, err := e.BranchExists(ctx, dir, "ghost"); err != nil || exists {
+		t.Fatalf("BranchExists(ghost) = %v, %v; want false", exists, err)
+	}
+	if _, err := e.BranchExists(ctx, dir, "-H flag"); err == nil {
+		t.Fatal("invalid branch accepted")
+	}
+}

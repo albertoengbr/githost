@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"githost.dev/githost/internal/git"
+	"githost.dev/githost/internal/httpx"
 	"githost.dev/githost/internal/markdown"
 	"githost.dev/githost/internal/permissions"
 	"githost.dev/githost/internal/reposervice"
@@ -114,7 +115,7 @@ func (h *Handler) repoHome(w http.ResponseWriter, r *http.Request) {
 	}{pageData: pd, Repo: rc.view, ActiveTab: "code", CanManage: rc.canManage,
 		Ref: rc.repo.DefaultBranch}
 
-	data.CloneHTTP = "http://" + r.Host + "/" + rc.repo.Owner + "/" + rc.repo.Name + ".git"
+	data.CloneHTTP = httpx.CloneURL(r, rc.repo.Owner, rc.repo.Name)
 
 	latest, err := h.deps.Git.Log(ctx, rc.diskPath, "refs/heads/"+rc.repo.DefaultBranch, 0, 1)
 	if err != nil || len(latest) == 0 {

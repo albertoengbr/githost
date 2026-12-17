@@ -277,6 +277,75 @@ func TestEmptyRepoCommitsRendersOnboarding(t *testing.T) {
 	if !strings.Contains(page, "Commits on") {
 		t.Fatal("commits page missing its heading")
 	}
+
+	// The onboarding snippet must explain the token requirement, or users
+	// keep retrying the push with their account password (which git over
+	// HTTPS never accepts).
+	home := h.get("/alice/empty-one")
+	if !strings.Contains(home, "access token") || !strings.Contains(home, "repo:write") {
+		t.Fatal("empty-repo onboarding does not explain the access token requirement")
+	}
+}
+
+// TestTokenFormDefaultsToPushCapableScopes: the token form used to check
+// repo:read only, so a token created without touching the scopes could
+// clone but every push failed with "token lacks the required scope".
+func TestTokenFormDefaultsToPushCapableScopes(t *testing.T) {
+	h := newHarness(t)
+	h.createUser("alice", "correct-password-1")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	page := h.get("/settings/tokens")
+	for _, want := range []string{
+		`name="scope_read" value="1" checked`,
+		`name="scope_write" value="1" checked`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("tokens page missing checked scope %q", want)
+		}
+	}
+}
+
+// TestRepoSettingsRejectsMissingDefaultBranch: symbolic-ref accepts any
+// branch name, so the settings page must verify existence before pointing
+// HEAD at it.
+func TestRepoSettingsRejectsMissingDefaultBranch(t *testing.T) {
+	h := newHarness(t)
+	h.createUser("alice", "correct-password-1")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	form := url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/new")))
+	form.Set("name", "settings-repo")
+	form.Set("visibility", "public")
+	form.Set("default_branch", "main")
+	h.postForm("/new", form).Body.Close()
+	h.seedRepoContent("alice", "settings-repo")
+
+	bad := url.Values{}
+	bad.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/settings-repo/settings")))
+	bad.Set("visibility", "public")
+	bad.Set("default_branch", "ghost")
+	resp := h.postForm("/alice/settings-repo/settings", bad)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther ||
+		!strings.Contains(resp.Header.Get("Location"), "err-bad-request") {
+		t.Fatalf("ghost branch: status %d location %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	// HEAD did not move.
+	repo, err := h.svc.Resolve(context.Background(), "alice", "settings-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskPath, err := h.svc.DiskPath(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branch, err := h.gitx.DefaultBranch(context.Background(), diskPath); err != nil || branch != "main" {
+		t.Fatalf("default branch after rejected update = %q, %v", branch, err)
+	}
 }
 
 // createAdmin provisions an account with the admin flag and logs in.

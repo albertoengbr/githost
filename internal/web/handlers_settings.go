@@ -255,6 +255,12 @@ func (h *Handler) repoSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	archived := r.PostFormValue("archived") == "1"
 
 	if branch != rc.repo.DefaultBranch {
+		// symbolic-ref accepts any name, so existence is checked here.
+		exists, err := h.deps.Git.BranchExists(r.Context(), rc.diskPath, branch)
+		if err != nil || !exists {
+			http.Redirect(w, r, "/"+ownerName+"/"+repoName+"/settings?msg=err-bad-request", http.StatusSeeOther)
+			return
+		}
 		if err := h.deps.Git.SetDefaultBranch(r.Context(), rc.diskPath, branch); err != nil {
 			http.Redirect(w, r, "/"+ownerName+"/"+repoName+"/settings?msg=err-bad-request", http.StatusSeeOther)
 			return

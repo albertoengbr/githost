@@ -260,6 +260,22 @@ func TestRepositoryLookupAndMembers(t *testing.T) {
 	if err != nil || got.ID != repo.ID || got.UUID != uuid {
 		t.Fatalf("RepositoryByOwnerAndName: %v %+v", err, got)
 	}
+	// Repository paths are case-insensitive for clients typing URLs by hand.
+	for _, spelling := range []string{"My-Project", "MY-PROJECT"} {
+		got, err := s.RepositoryByOwnerAndName(ctx, "alice", spelling)
+		if err != nil || got.ID != repo.ID {
+			t.Fatalf("RepositoryByOwnerAndName(%q): %v %+v", spelling, err, got)
+		}
+	}
+	// An exact-case match wins over a case variant.
+	uuidExact, _ := NewUUID()
+	exact, err := s.CreateRepository(ctx, alice.ID, uuidExact, "MY-PROJECT", "", VisibilityPrivate, "main")
+	if err != nil {
+		t.Fatalf("CreateRepository (case variant): %v", err)
+	}
+	if got, err := s.RepositoryByOwnerAndName(ctx, "alice", "MY-PROJECT"); err != nil || got.ID != exact.ID {
+		t.Fatalf("exact-case lookup: %v %+v", err, got)
+	}
 	if _, err := s.RepositoryByOwnerAndName(ctx, "alice", "nope"); err != ErrNotFound {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
