@@ -1,0 +1,48 @@
+{{define "content"}}
+{{$owner := .Repo.Owner}}{{$name := .Repo.Name}}
+{{template "repo-head" .}}
+
+<div class="page-head"><h2>Packages</h2></div>
+
+{{if .CanUpload}}
+<div class="card">
+  <h2>Upload a package</h2>
+  <form method="post" action="/{{$owner}}/{{$name}}/packages" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name <input name="name" placeholder="defaults to the file name"></label>
+    <label>Version <input name="version" placeholder="1.2.3" required></label>
+    <label>Kind
+      <select name="kind">
+        <option value="generic">generic</option>
+        <option value="binary">binary</option>
+        <option value="source">source</option>
+      </select>
+    </label>
+    <label>File <input type="file" name="file" required></label>
+    <button type="submit">Upload package</button>
+  </form>
+</div>
+{{end}}
+
+<div class="card">
+  <h2>Files</h2>
+  {{if .Packages}}
+  <table class="table">
+    <tr><th>Name</th><th>Version</th><th>Kind</th><th>File</th><th>Size</th><th>SHA-256</th><th></th></tr>
+    {{range .Packages}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td class="mono">{{.Version}}</td>
+      <td>{{.Kind}}</td>
+      <td>{{.Filename}}</td>
+      <td class="muted">{{bytes .Size}}</td>
+      <td class="mono muted">{{printf "%.12s" .SHA256}}…</td>
+      <td><a href="/{{$owner}}/{{$name}}/packages/{{.ID}}">download</a></td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}
+  {{template "empty-state" (dict "Icon" "📦" "Title" "No packages" "Message" "Uploaded files appear here with their sha256 checksum.")}}
+  {{end}}
+</div>
+{{end}}

@@ -42,6 +42,37 @@
   </a>
 </div>
 
+<div class="card">
+  <h2>Branch protection</h2>
+  {{if .Rules}}
+  <table class="table">
+    <tr><th>Pattern</th><th>Require approval</th><th></th></tr>
+    {{range .Rules}}
+    <tr>
+      <td class="mono">{{.Pattern}}</td>
+      <td>{{.RequireApproval}}</td>
+      <td>
+        <form method="post" action="/{{$owner}}/{{$name}}/settings/branches/delete" class="inline-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="rule_id" value="{{.ID}}">
+          <button type="submit" class="linklike">remove</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+  </table>
+  {{else}}
+  <p class="muted">No protection rules. Matching branches gate merges on approvals.</p>
+  {{end}}
+  <form method="post" action="/{{$owner}}/{{$name}}/settings/branches">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Pattern <input name="pattern" placeholder="main or release/*" required></label>
+    <label class="checkbox"><input type="checkbox" name="require_approval" value="1">
+      Require at least one approval before merging</label>
+    <button type="submit">Add rule</button>
+  </form>
+</div>
+
 <div class="card danger-zone">
   <h2>Danger zone</h2>
   <p>Deleting removes the repository and all of its data permanently.</p>

@@ -203,14 +203,21 @@ func (h *Handler) repoSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	branches, _ := h.deps.Git.ListBranches(r.Context(), rc.diskPath)
+	rules, err := h.deps.Store.BranchRules(r.Context(), rc.repo.ID)
+	if err != nil {
+		h.logger.Error("branch_rules_failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	data := struct {
 		pageData
 		Repo      repoView
 		ActiveTab string
 		CanManage bool
 		Branches  []git.Ref
+		Rules     []*store.BranchRule
 	}{pageData: pd, Repo: rc.view, ActiveTab: "settings", CanManage: rc.canManage,
-		Branches: branches}
+		Branches: branches, Rules: rules}
 	h.render(w, http.StatusOK, "repo_settings.tmpl", data)
 }
 
@@ -303,3 +310,68 @@ func (h *Handler) repoDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func strPtrT(s string) *string { return &s }
+
+// branchRuleCreate adds a branch protection rule to the repository.
+func (h *Handler) branchRuleCreate(w http.ResponseWriter, r *http.Request) {
+	_, su, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	rc, ok := h.resolveRepo(w, r)
+	if !ok {
+		return
+	}
+	back := "/" + rc.repo.Owner + "/" + rc.repo.Name + "/settings"
+	if !rc.canManage {
+		http.NotFound(w, r)
+		return
+	}
+	if !h.verifyCSRF(r, su.Session.ID) {
+		http.Redirect(w, r, back+"?msg=err-bad-csrf", http.StatusSeeOther)
+		return
+	}
+	rule, err := h.deps.Store.AddBranchRule(r.Context(), store.BranchRule{
+		RepositoryID:    rc.repo.ID,
+		Pattern:         strings.TrimSpace(r.PostFormValue("pattern")),
+		RequireApproval: r.PostFormValue("require_approval") == "1",
+	})
+	if err != nil {
+		http.Redirect(w, r, back+"?msg=err-bad-request", http.StatusSeeOther)
+		return
+	}
+	_ = h.deps.Store.Audit(r.Context(), &su.User.ID, "branch_rule.added",
+		rc.repo.Owner+"/"+rc.repo.Name, rule.Pattern)
+	http.Redirect(w, r, back+"?msg=repo-updated", http.StatusSeeOther)
+}
+
+// branchRuleDelete removes a branch protection rule.
+func (h *Handler) branchRuleDelete(w http.ResponseWriter, r *http.Request) {
+	_, su, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	rc, ok := h.resolveRepo(w, r)
+	if !ok {
+		return
+	}
+	back := "/" + rc.repo.Owner + "/" + rc.repo.Name + "/settings"
+	if !rc.canManage {
+		http.NotFound(w, r)
+		return
+	}
+	if !h.verifyCSRF(r, su.Session.ID) {
+		http.Redirect(w, r, back+"?msg=err-bad-csrf", http.StatusSeeOther)
+		return
+	}
+	ruleID, err := strconv.ParseInt(r.PostFormValue("rule_id"), 10, 64)
+	if err != nil {
+		http.Redirect(w, r, back+"?msg=err-bad-request", http.StatusSeeOther)
+		return
+	}
+	if err := h.deps.Store.DeleteBranchRule(r.Context(), rc.repo.ID, ruleID); err != nil {
+		h.logger.Error("branch_rule_delete_failed", "err", err)
+	}
+	_ = h.deps.Store.Audit(r.Context(), &su.User.ID, "branch_rule.removed",
+		rc.repo.Owner+"/"+rc.repo.Name, strconv.FormatInt(ruleID, 10))
+	http.Redirect(w, r, back+"?msg=repo-updated", http.StatusSeeOther)
+}

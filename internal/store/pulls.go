@@ -140,22 +140,37 @@ func (s *Store) PullRequests(ctx context.Context, repoID int64, state string) ([
 	return pulls, rows.Err()
 }
 
-// SetPullRequestState closes/reopens a PR (merge uses MarkMerged).
+// SetPullRequestState closes/reopens a PR (merge uses MarkMerged). A merged
+// PR is final: the state guard keeps a later request from resurrecting it.
 func (s *Store) SetPullRequestState(ctx context.Context, id int64, state string) error {
 	if state != "open" && state != "closed" {
 		return fmt.Errorf("pull request state %q invalid", state)
 	}
-	_, err := s.db.ExecContext(ctx,
-		"UPDATE pull_requests SET state = ?, updated_at = ? WHERE id = ?", state, nowUTC(), id)
-	return err
+	res, err := s.db.ExecContext(ctx,
+		"UPDATE pull_requests SET state = ?, updated_at = ? WHERE id = ? AND state != 'merged'", state, nowUTC(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("pull request %d: merged pull requests cannot change state", id)
+	}
+	return nil
 }
 
-// MarkMerged records a successful merge.
+// MarkMerged records a successful merge. The state='open' guard is a CAS:
+// a second (concurrent) merge attempt updates zero rows and is reported
+// as an error instead of silently "succeeding".
 func (s *Store) MarkMerged(ctx context.Context, id, mergedBy int64, mergeCommit string) error {
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`UPDATE pull_requests SET state = 'merged', merge_commit = ?, merged_by = ?, updated_at = ?
 		 WHERE id = ? AND state = 'open'`, mergeCommit, mergedBy, nowUTC(), id)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("pull request %d is no longer open", id)
+	}
+	return nil
 }
 
 // -------------------------------------------------------------------- reviews
@@ -432,6 +447,19 @@ func publishedOr(draft bool, now string) any {
 		return nil
 	}
 	return now
+}
+
+// PublishRelease flips a draft release to published (the tag stays).
+func (s *Store) PublishRelease(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx,
+		"UPDATE releases SET is_draft = 0, published_at = ? WHERE id = ? AND is_draft = 1", nowUTC(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("release %d is not a draft", id)
+	}
+	return nil
 }
 
 // ReleaseByID fetches one release.

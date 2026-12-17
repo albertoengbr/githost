@@ -437,6 +437,10 @@ body:has(#theme-toggle:checked) {
   background: var(--code-bg);
 }
 
+/* Release asset list. */
+.asset-list { list-style: none; margin: .6rem 0; padding: 0; }
+.asset-list li { display: flex; gap: .6rem; align-items: baseline; padding: .15rem 0; }
+
 /* Issue detail columns (replaces the old inline styles the CSP blocked). */
 .issue-columns { align-items: flex-start; gap: 1.2rem; }
 .issue-main { flex: 1.6; min-width: 0; }

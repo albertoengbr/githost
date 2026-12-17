@@ -64,6 +64,9 @@ type Deps struct {
 	// can show its clone URL, or warn that stored keys cannot be used.
 	SSHEnabled bool
 	SSHPort    int
+	// ArtifactsDir is where release assets and packages are stored
+	// (<data>/artifacts).
+	ArtifactsDir string
 }
 
 // Handler serves the web UI.
@@ -160,8 +163,16 @@ func Register(mux *http.ServeMux, deps Deps) (*Handler, error) {
 	mux.HandleFunc("GET /{owner}/{repo}/releases", h.secureHandler(h.releasesPage))
 	mux.HandleFunc("GET /{owner}/{repo}/releases/new", h.secureHandler(h.releaseNew))
 	mux.HandleFunc("POST /{owner}/{repo}/releases/new", h.secureHandler(h.releaseCreate))
+	mux.HandleFunc("POST /{owner}/{repo}/releases/{id}/publish", h.secureHandler(h.releasePublish))
+	mux.HandleFunc("POST /{owner}/{repo}/releases/{id}/assets", h.secureHandler(h.releaseAssetUpload))
+	mux.HandleFunc("GET /{owner}/{repo}/releases/assets/{id}", h.secureHandler(h.releaseAssetDownload))
+	mux.HandleFunc("GET /{owner}/{repo}/packages", h.secureHandler(h.packagesPage))
+	mux.HandleFunc("POST /{owner}/{repo}/packages", h.secureHandler(h.packageUpload))
+	mux.HandleFunc("GET /{owner}/{repo}/packages/{id}", h.secureHandler(h.packageDownload))
 	mux.HandleFunc("GET /{owner}/{repo}/settings", h.secureHandler(h.repoSettings))
 	mux.HandleFunc("POST /{owner}/{repo}/settings", h.secureHandler(h.repoSettingsUpdate))
+	mux.HandleFunc("POST /{owner}/{repo}/settings/branches", h.secureHandler(h.branchRuleCreate))
+	mux.HandleFunc("POST /{owner}/{repo}/settings/branches/delete", h.secureHandler(h.branchRuleDelete))
 	mux.HandleFunc("POST /{owner}/{repo}/delete", h.secureHandler(h.repoDelete))
 
 	// Repository labels (management).
@@ -184,6 +195,7 @@ func Register(mux *http.ServeMux, deps Deps) (*Handler, error) {
 	mux.HandleFunc("POST /{owner}/{repo}/issues/{number}/comment", h.secureHandler(h.issueComment))
 	mux.HandleFunc("POST /{owner}/{repo}/issues/{number}/state", h.secureHandler(h.issueSetState))
 	mux.HandleFunc("POST /{owner}/{repo}/issues/{number}/label", h.secureHandler(h.issueToggleLabel))
+	mux.HandleFunc("POST /{owner}/{repo}/issues/{number}/assignee", h.secureHandler(h.issueAssign))
 	mux.HandleFunc("GET /{owner}/{repo}/pulls", h.secureHandler(h.pullList))
 	mux.HandleFunc("GET /{owner}/{repo}/pulls/new", h.secureHandler(h.pullNew))
 	mux.HandleFunc("POST /{owner}/{repo}/pulls/new", h.secureHandler(h.pullNewSubmit))
@@ -342,6 +354,8 @@ func flashText(key string) string {
 		"label-created":    "Label created.",
 		"label-deleted":    "Label deleted.",
 		"release-created":  "Release published.",
+		"asset-uploaded":   "Asset uploaded.",
+		"package-uploaded": "Package uploaded.",
 		"user-created":     "Account created.",
 		"user-updated":     "Account updated.",
 		"user-deleted":     "Account deleted.",

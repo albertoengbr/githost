@@ -44,6 +44,17 @@
       </form>
       {{end}}
 
+      {{if .CanWrite}}
+      <h3>Assignee</h3>
+      <p class="muted">{{if .Issue.Assignee}}{{.Issue.Assignee}}{{else}}Nobody{{end}}</p>
+      <form method="post" action="/{{$owner}}/{{$name}}/issues/{{.Issue.Number}}/assignee" class="inline-form">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input name="assignee" placeholder="username" aria-label="Assignee username">
+        <button type="submit">Assign</button>
+        {{if .Issue.Assignee}}<button type="submit" name="assignee" value="" formnovalidate>Clear</button>{{end}}
+      </form>
+      {{end}}
+
       {{if .Labels}}
       <h3>Labels</h3>
       {{range .Labels}}

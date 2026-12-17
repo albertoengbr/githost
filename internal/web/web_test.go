@@ -1,12 +1,14 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -101,6 +103,7 @@ func newHarness(t *testing.T, opts ...func(*Deps)) *harness {
 		Limiter:        ratelimit.New(5, time.Minute),
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		InstanceSecret: secret,
+		ArtifactsDir:   filepath.Join(base, "artifacts"),
 	}
 	for _, opt := range opts {
 		opt(&deps)
@@ -254,6 +257,99 @@ func (h *harness) seedRepoContent(owner, name string) {
 	run("push", filepath.ToSlash(barePath), "main")
 	run("tag", "-a", "v1.0", "-m", "first tag")
 	run("push", filepath.ToSlash(barePath), "refs/tags/v1.0")
+}
+
+// addBranch pushes a new branch with one commit on top of the default
+// branch (needed by pull-request tests).
+func (h *harness) addBranch(owner, name, branch string) {
+	h.t.Helper()
+	repo, err := h.svc.Resolve(context.Background(), owner, name)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	bare := filepath.Join(h.repoDir, repo.UUID+".git")
+	work := filepath.Join(h.t.TempDir(), "branch-work")
+	run := func(dir string, args ...string) {
+		h.t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Web", "GIT_AUTHOR_EMAIL=web@example.test",
+			"GIT_COMMITTER_NAME=Web", "GIT_COMMITTER_EMAIL=web@example.test")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			h.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	run(filepath.Dir(work), "clone", "--branch", repo.DefaultBranch, bare, work)
+	run(work, "checkout", "-b", branch)
+	if err := os.WriteFile(filepath.Join(work, branch+".txt"), []byte("work on "+branch+"\n"), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+	run(work, "add", ".")
+	run(work, "commit", "-m", "work on "+branch)
+	run(work, "push", "origin", branch)
+}
+
+// bareGit runs one git command in the repository's bare directory.
+func (h *harness) bareGit(owner, name string, args ...string) {
+	h.t.Helper()
+	repo, err := h.svc.Resolve(context.Background(), owner, name)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	bare := filepath.Join(h.repoDir, repo.UUID+".git")
+	cmd := exec.Command("git", append([]string{"--git-dir", bare}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		h.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+// bareRef returns the object id of ref in the repository's bare dir
+// (empty when the ref does not exist).
+func (h *harness) bareRef(owner, name, ref string) string {
+	h.t.Helper()
+	repo, err := h.svc.Resolve(context.Background(), owner, name)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	bare := filepath.Join(h.repoDir, repo.UUID+".git")
+	out, err := exec.Command("git", "--git-dir", bare, "rev-parse", "--verify", ref).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// postMultipart submits a multipart form with one file field.
+func (h *harness) postMultipart(path string, fields map[string]string, fileField, fileName string, content []byte) *http.Response {
+	h.t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	fw, err := mw.CreateFormFile(fileField, fileName)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := fw.Write(content); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		h.t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, h.server.URL+path, &buf)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := h.client.Do(req)
+	if err != nil {
+		h.t.Fatalf("POST %s: %v", path, err)
+	}
+	return resp
 }
 
 // TestLoginFlowAndCSRF verifies the full session lifecycle.

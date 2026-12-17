@@ -3,16 +3,21 @@ package web
 import (
 	"html/template"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"githost.dev/githost/internal/markdown"
 	"githost.dev/githost/internal/store"
 )
 
-// releaseView is a release with its notes rendered to safe HTML.
+// releaseView is a release with its notes rendered to safe HTML and its
+// downloadable assets.
 type releaseView struct {
 	Release   *store.Release
 	NotesHTML template.HTML
+	Assets    []*store.ReleaseAsset
 }
 
 // releasesPage lists a repository's releases. Drafts are only shown to
@@ -31,11 +36,18 @@ func (h *Handler) releasesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]releaseView, 0, len(releases))
 	for _, rel := range releases {
+		if rel.IsDraft && !rc.canManage {
+			continue // drafts are unpublished: managers only
+		}
 		notes, err := markdown.Render(rel.NotesMD)
 		if err != nil {
 			notes = ""
 		}
-		views = append(views, releaseView{Release: rel, NotesHTML: notes})
+		assets, err := h.deps.Store.ReleaseAssets(r.Context(), rel.ID)
+		if err != nil {
+			h.logger.Error("release_assets_failed", "err", err)
+		}
+		views = append(views, releaseView{Release: rel, NotesHTML: notes, Assets: assets})
 	}
 	data := struct {
 		pageData
@@ -139,4 +151,118 @@ func (h *Handler) releaseCreate(w http.ResponseWriter, r *http.Request) {
 	_ = h.deps.Store.Audit(r.Context(), &su.User.ID, "release.created",
 		rc.repo.Owner+"/"+rc.repo.Name+"@"+tag, "web")
 	http.Redirect(w, r, base+"?msg=release-created", http.StatusSeeOther)
+}
+
+// releasePublish turns a draft release into a published one.
+func (h *Handler) releasePublish(w http.ResponseWriter, r *http.Request) {
+	_, su, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	rc, ok := h.requireRepoManager(w, r)
+	if !ok {
+		return
+	}
+	base := "/" + rc.repo.Owner + "/" + rc.repo.Name + "/releases"
+	if !h.verifyCSRF(r, su.Session.ID) {
+		http.Redirect(w, r, base+"?msg=err-bad-csrf", http.StatusSeeOther)
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		http.NotFound(w, r)
+		return
+	}
+	release, err := h.deps.Store.ReleaseByID(r.Context(), id)
+	if err != nil || release.RepositoryID != rc.repo.ID {
+		http.NotFound(w, r)
+		return
+	}
+	if err := h.deps.Store.PublishRelease(r.Context(), release.ID); err != nil {
+		h.logger.Error("release_publish_failed", "err", err)
+		http.Redirect(w, r, base+"?msg=err-bad-request", http.StatusSeeOther)
+		return
+	}
+	_ = h.deps.Store.Audit(r.Context(), &su.User.ID, "release.published",
+		rc.repo.Owner+"/"+rc.repo.Name+"@"+release.TagName, "web")
+	http.Redirect(w, r, base+"?msg=release-created", http.StatusSeeOther)
+}
+
+// releaseAssetUpload stores a file attached to one release (FR-404). Only
+// repository managers can publish assets, mirroring release creation.
+func (h *Handler) releaseAssetUpload(w http.ResponseWriter, r *http.Request) {
+	_, su, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	rc, ok := h.requireRepoManager(w, r)
+	if !ok {
+		return
+	}
+	base := "/" + rc.repo.Owner + "/" + rc.repo.Name + "/releases"
+	if !h.verifyCSRF(r, su.Session.ID) {
+		http.Redirect(w, r, base+"?msg=err-bad-csrf", http.StatusSeeOther)
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		http.NotFound(w, r)
+		return
+	}
+	release, err := h.deps.Store.ReleaseByID(r.Context(), id)
+	if err != nil || release.RepositoryID != rc.repo.ID {
+		http.NotFound(w, r)
+		return
+	}
+
+	capRequestBody(w, r, maxReleaseAssetBytes)
+	filename, storagePath, sha, size, err := artifactUpload(r, "asset",
+		filepath.Join(h.deps.ArtifactsDir, "releases"))
+	if err != nil {
+		uploadError(w, err, "release asset")
+		return
+	}
+	if size <= 0 || size > maxReleaseAssetBytes {
+		_ = os.Remove(storagePath)
+		http.Error(w, "release asset: file must be between 1 byte and 100 MiB", http.StatusBadRequest)
+		return
+	}
+	if _, err := h.deps.Store.AddReleaseAsset(r.Context(), release.ID, filename, size, sha, storagePath); err != nil {
+		_ = os.Remove(storagePath)
+		h.logger.Error("release_asset_add_failed", "err", err)
+		http.Error(w, "could not record the release asset", http.StatusInternalServerError)
+		return
+	}
+	_ = h.deps.Store.Audit(r.Context(), &su.User.ID, "release.asset_uploaded",
+		rc.repo.Owner+"/"+rc.repo.Name+"@"+release.TagName, filename)
+	http.Redirect(w, r, base+"?msg=asset-uploaded", http.StatusSeeOther)
+}
+
+// releaseAssetDownload serves one asset after checking it belongs to a
+// release of the repository in the URL.
+func (h *Handler) releaseAssetDownload(w http.ResponseWriter, r *http.Request) {
+	rc, ok := h.resolveRepo(w, r)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		http.NotFound(w, r)
+		return
+	}
+	asset, err := h.deps.Store.ReleaseAssetByID(r.Context(), id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	release, err := h.deps.Store.ReleaseByID(r.Context(), asset.ReleaseID)
+	if err != nil || release.RepositoryID != rc.repo.ID {
+		http.NotFound(w, r)
+		return
+	}
+	if release.IsDraft && !rc.canManage {
+		http.NotFound(w, r)
+		return
+	}
+	serveArtifact(w, r, asset.StoragePath, asset.Filename, asset.SHA256)
 }

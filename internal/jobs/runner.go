@@ -1,8 +1,10 @@
 // Package jobs runs scheduled maintenance tasks. The design is a
 // simple poller: the server process checks for pending jobs every
 // minute and claims them atomically (single-process + SQLite = the
-// database IS the queue). Jobs are enqueued by the CLI and by the
-// server itself (session pruning).
+// database IS the queue). The server schedules its own safe
+// housekeeping (session pruning); operator-driven jobs (audit/delivery
+// retention, backup rotation) are enqueued with `githost admin
+// enqueue-job`.
 //
 // The server holds the exclusive instance lock, so any job found in
 // the running state at startup is a stale leftover from a crashed or
@@ -18,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"githost.dev/githost/internal/backup"
 	"githost.dev/githost/internal/store"
 )
 
@@ -30,7 +33,18 @@ type Runner struct {
 	done   sync.WaitGroup
 	// housekeeping runs on every tick (e.g. in-memory limiter pruning).
 	housekeeping []func()
+	// lastMaintenance is the last time the runner scheduled its own
+	// housekeeping jobs (loop goroutine only).
+	lastMaintenance time.Time
 }
+
+const (
+	// maintenanceInterval is how often the runner re-schedules its own
+	// safe housekeeping job (session pruning).
+	maintenanceInterval = 24 * time.Hour
+	// backupRetention is how many backups rotate_backups keeps.
+	backupRetention = 7
+)
 
 // New builds a job runner.
 func New(st *store.Store, logger *slog.Logger) *Runner {
@@ -94,9 +108,31 @@ func (r *Runner) loop(ctx context.Context) {
 			for _, fn := range r.housekeeping {
 				fn()
 			}
+			r.scheduleMaintenance(ctx)
 			r.tick(ctx)
 		}
 	}
+}
+
+// scheduleMaintenance keeps the server's own safe housekeeping queued at
+// most once per maintenanceInterval. Retention jobs (audit events, webhook
+// deliveries) delete data and stay operator-driven.
+func (r *Runner) scheduleMaintenance(ctx context.Context) {
+	if time.Since(r.lastMaintenance) < maintenanceInterval {
+		return
+	}
+	exists, err := r.store.PendingJobExists(ctx, "prune_sessions")
+	if err != nil {
+		r.logger.Error("job_schedule_failed", "err", err)
+		return
+	}
+	if !exists {
+		if err := r.store.EnqueueJob(ctx, "prune_sessions", "", time.Now()); err != nil {
+			r.logger.Error("job_schedule_failed", "err", err)
+			return
+		}
+	}
+	r.lastMaintenance = time.Now()
 }
 
 // tick claims and runs one pending job.
@@ -121,9 +157,17 @@ func (r *Runner) tick(ctx context.Context) {
 			r.logger.Info("job_prune_sessions", "removed", n)
 		}
 	case "rotate_backups":
-		// Backup rotation is a no-op without a backup dir configured;
-		// the CLI enqueues it with the dir path in the detail field.
-		r.logger.Info("job_rotate_backups", "detail", job.Detail, "note", "run githost backup prune manually or via cron")
+		// The backups directory is operator-specific, so it travels in
+		// the job detail (enqueued via `githost admin enqueue-job`).
+		if job.Detail == "" {
+			runErr = fmt.Errorf("rotate_backups: backups directory missing from the job detail")
+			break
+		}
+		removed, err := backup.Prune(job.Detail, backupRetention)
+		runErr = err
+		if err == nil {
+			r.logger.Info("job_rotate_backups", "dir", job.Detail, "removed", len(removed), "kept", backupRetention)
+		}
 	case "prune_webhook_deliveries":
 		days := retentionDays(job.Detail)
 		n, err := r.store.PruneWebhookDeliveries(ctx, time.Now().AddDate(0, 0, -days))

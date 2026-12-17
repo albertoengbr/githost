@@ -215,6 +215,7 @@ func Start(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Serve
 				WebhookAllowedCIDRs: cfg.Webhooks.AllowedCIDRs,
 				SSHEnabled:          cfg.Server.SSH.Enabled,
 				SSHPort:             cfg.Server.SSH.Port,
+				ArtifactsDir:        filepath.Join(cfg.Paths.Data, "artifacts"),
 			}); err != nil {
 				registerErr = err
 				return

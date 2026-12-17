@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"githost.dev/githost/internal/auth"
+	"githost.dev/githost/internal/prservice"
 	"githost.dev/githost/internal/reposervice"
 	"githost.dev/githost/internal/store"
 )
@@ -689,5 +692,345 @@ func TestLabelsCRUD(t *testing.T) {
 	r.Body.Close()
 	if r.StatusCode != http.StatusNotFound {
 		t.Fatalf("bob labels status = %d, want 404", r.StatusCode)
+	}
+}
+
+// newRepoForm creates a repository through the web form and returns its name.
+func (h *harness) newRepoForm(name, visibility string) {
+	h.t.Helper()
+	form := url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(h.t, h.get("/new")))
+	form.Set("name", name)
+	form.Set("visibility", visibility)
+	form.Set("default_branch", "main")
+	h.postForm("/new", form).Body.Close()
+}
+
+// TestReleaseAssets covers FR-404: manager upload, integrity metadata,
+// download, and cross-repository isolation.
+func TestReleaseAssets(t *testing.T) {
+	h := newHarness(t)
+	h.createUser("alice", "correct-password-1")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	h.newRepoForm("rel", "public")
+	h.seedRepoContent("alice", "rel")
+
+	// Publish a release for the seeded tag.
+	form := url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/rel/releases/new")))
+	form.Set("tag", "v1.0")
+	form.Set("name", "First release")
+	h.postForm("/alice/rel/releases/new", form).Body.Close()
+
+	ctx := context.Background()
+	repo, err := h.svc.Resolve(ctx, "alice", "rel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases, err := h.st.ReleasesByRepository(ctx, repo.ID)
+	if err != nil || len(releases) != 1 {
+		t.Fatalf("releases: %v (%d)", err, len(releases))
+	}
+
+	content := []byte("asset payload\n")
+	csrf := csrfTokenFromHTML(t, h.get("/alice/rel/releases"))
+	resp := h.postMultipart("/alice/rel/releases/"+strconv.FormatInt(releases[0].ID, 10)+"/assets",
+		map[string]string{"csrf": csrf}, "asset", "tool.bin", content)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("asset upload status = %d", resp.StatusCode)
+	}
+
+	assets, err := h.st.ReleaseAssets(ctx, releases[0].ID)
+	if err != nil || len(assets) != 1 {
+		t.Fatalf("assets: %v (%d)", err, len(assets))
+	}
+	sum := sha256.Sum256(content)
+	if assets[0].SHA256 != hex.EncodeToString(sum[:]) || assets[0].Size != int64(len(content)) {
+		t.Fatalf("asset metadata = %+v", assets[0])
+	}
+
+	assetURL := "/alice/rel/releases/assets/" + strconv.FormatInt(assets[0].ID, 10)
+	if got := h.get(assetURL); got != string(content) {
+		t.Fatalf("download = %q", got)
+	}
+
+	// The same asset id under another repository must 404.
+	h.newRepoForm("other", "public")
+	r := h.getRaw("/alice/other/releases/assets/" + strconv.FormatInt(assets[0].ID, 10))
+	r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-repo asset download status = %d, want 404", r.StatusCode)
+	}
+
+	// Drafts stay invisible to non-managers and can be published afterwards.
+	h.bareGit("alice", "rel", "tag", "v2.0", "main")
+	form = url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/rel/releases/new")))
+	form.Set("tag", "v2.0")
+	form.Set("name", "Draft release")
+	form.Set("draft", "1")
+	h.postForm("/alice/rel/releases/new", form).Body.Close()
+
+	h.resetSession()
+	if page := h.get("/alice/rel/releases"); strings.Contains(page, "Draft release") {
+		t.Fatal("draft release visible to anonymous visitors")
+	}
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	if page := h.get("/alice/rel/releases"); !strings.Contains(page, "Draft release") {
+		t.Fatal("draft release not visible to its manager")
+	}
+	releases, err = h.st.ReleasesByRepository(ctx, repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var draftID int64
+	for _, rel := range releases {
+		if rel.TagName == "v2.0" {
+			draftID = rel.ID
+		}
+	}
+	form = url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/rel/releases")))
+	resp = h.postForm("/alice/rel/releases/"+strconv.FormatInt(draftID, 10)+"/publish", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("publish status = %d", resp.StatusCode)
+	}
+	h.resetSession()
+	if page := h.get("/alice/rel/releases"); !strings.Contains(page, "Draft release") {
+		t.Fatal("published release still hidden")
+	}
+}
+
+// TestPackagesUploadAndDownload: writers can publish packages, readers can
+// list and download them, and a read-only member cannot upload.
+func TestPackagesUploadAndDownload(t *testing.T) {
+	h := newHarness(t)
+	h.createUser("alice", "correct-password-1")
+	h.createUser("bob", "correct-password-2")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	h.newRepoForm("pkg", "private")
+
+	content := []byte("binary payload\n")
+	csrf := csrfTokenFromHTML(t, h.get("/alice/pkg/packages"))
+	resp := h.postMultipart("/alice/pkg/packages", map[string]string{
+		"csrf": csrf, "version": "1.2.3", "kind": "binary", "name": "tool",
+	}, "file", "tool.exe", content)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("package upload status = %d", resp.StatusCode)
+	}
+
+	page := h.get("/alice/pkg/packages")
+	for _, want := range []string{"tool", "1.2.3", "binary", "tool.exe"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("packages page missing %q", want)
+		}
+	}
+
+	ctx := context.Background()
+	repo, err := h.svc.Resolve(ctx, "alice", "pkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgs, err := h.st.PackagesByRepository(ctx, repo.ID)
+	if err != nil || len(pkgs) != 1 {
+		t.Fatalf("packages: %v (%d)", err, len(pkgs))
+	}
+	if got := h.get("/alice/pkg/packages/" + strconv.FormatInt(pkgs[0].ID, 10)); got != string(content) {
+		t.Fatalf("package download = %q", got)
+	}
+
+	// A read-only member cannot upload (403), and nothing is stored.
+	if err := h.st.AddMember(ctx, repo.ID, h.users["bob"].ID, store.PermissionRead); err != nil {
+		t.Fatal(err)
+	}
+	h.resetSession()
+	if code := h.login("bob", "correct-password-2"); code != http.StatusSeeOther {
+		t.Fatalf("bob login: %d", code)
+	}
+	csrf = csrfTokenFromHTML(t, h.get("/alice/pkg/packages"))
+	resp = h.postMultipart("/alice/pkg/packages", map[string]string{"csrf": csrf, "version": "9.9.9"},
+		"file", "sneak.bin", []byte("sneak"))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("read member upload status = %d, want 403", resp.StatusCode)
+	}
+	if pkgs, _ := h.st.PackagesByRepository(ctx, repo.ID); len(pkgs) != 1 {
+		t.Fatalf("rejected upload left %d packages", len(pkgs))
+	}
+}
+
+// TestPullMergeRequiresWrite is the regression for the authorization hole:
+// a read-only member used to be able to merge because the handler only
+// checked read access.
+func TestPullMergeRequiresWrite(t *testing.T) {
+	h := newHarness(t, func(d *Deps) { d.Pulls = prservice.New(d.Store, d.Repos, d.Git) })
+	h.createUser("alice", "correct-password-1")
+	h.createUser("bob", "correct-password-2")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	h.newRepoForm("mrg", "private")
+	h.seedRepoContent("alice", "mrg")
+	h.addBranch("alice", "mrg", "feature")
+
+	ctx := context.Background()
+	repo, err := h.svc.Resolve(ctx, "alice", "mrg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.AddMember(ctx, repo.ID, h.users["bob"].ID, store.PermissionRead); err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice opens the pull request.
+	form := url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/mrg/pulls/new")))
+	form.Set("title", "Feature work")
+	form.Set("base", "main")
+	form.Set("head", "feature")
+	resp := h.postForm("/alice/mrg/pulls/new", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("PR create status = %d", resp.StatusCode)
+	}
+	mainBefore := h.bareRef("alice", "mrg", "refs/heads/main")
+
+	// Bob has read access only: the merge must be refused and main must
+	// not move.
+	h.resetSession()
+	if code := h.login("bob", "correct-password-2"); code != http.StatusSeeOther {
+		t.Fatalf("bob login: %d", code)
+	}
+	form = url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/mrg/pulls/1")))
+	form.Set("strategy", "merge-commit")
+	resp = h.postForm("/alice/mrg/pulls/1/merge", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("read member merge status = %d, want 403", resp.StatusCode)
+	}
+	if got := h.bareRef("alice", "mrg", "refs/heads/main"); got != mainBefore {
+		t.Fatalf("main moved after rejected merge: %s -> %s", mainBefore, got)
+	}
+
+	// The owner can merge.
+	h.resetSession()
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("alice login: %d", code)
+	}
+	form = url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/mrg/pulls/1")))
+	form.Set("strategy", "merge-commit")
+	resp = h.postForm("/alice/mrg/pulls/1/merge", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("owner merge status = %d", resp.StatusCode)
+	}
+	if got := h.bareRef("alice", "mrg", "refs/heads/main"); got == mainBefore || got == "" {
+		t.Fatalf("main did not move after merge: %q", got)
+	}
+}
+
+// TestBranchProtectionSettings: rules created and removed through the
+// repository settings page (previously only reachable via the database).
+func TestBranchProtectionSettings(t *testing.T) {
+	h := newHarness(t)
+	h.createUser("alice", "correct-password-1")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	h.newRepoForm("prot", "private")
+
+	form := url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/prot/settings")))
+	form.Set("pattern", "main")
+	form.Set("require_approval", "1")
+	resp := h.postForm("/alice/prot/settings/branches", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("rule create status = %d", resp.StatusCode)
+	}
+
+	page := h.get("/alice/prot/settings")
+	if !strings.Contains(page, "branches/delete") {
+		t.Fatal("rule not listed after creation")
+	}
+	ctx := context.Background()
+	repo, err := h.svc.Resolve(ctx, "alice", "prot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := h.st.BranchRules(ctx, repo.ID)
+	if err != nil || len(rules) != 1 || rules[0].Pattern != "main" || !rules[0].RequireApproval {
+		t.Fatalf("rules = %+v, %v", rules, err)
+	}
+
+	form = url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, page))
+	form.Set("rule_id", strconv.FormatInt(rules[0].ID, 10))
+	resp = h.postForm("/alice/prot/settings/branches/delete", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("rule delete status = %d", resp.StatusCode)
+	}
+	if rules, _ := h.st.BranchRules(ctx, repo.ID); len(rules) != 0 {
+		t.Fatalf("rule still present: %+v", rules)
+	}
+}
+
+// TestIssueAssignee: a writer assigns and clears an issue's assignee
+// (the field existed in the UI but nothing could ever set it).
+func TestIssueAssignee(t *testing.T) {
+	h := newHarness(t)
+	h.createUser("alice", "correct-password-1")
+	h.createUser("bob", "correct-password-2")
+	if code := h.login("alice", "correct-password-1"); code != http.StatusSeeOther {
+		t.Fatalf("login failed: %d", code)
+	}
+	h.newRepoForm("asg", "private")
+
+	form := url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, h.get("/alice/asg/issues/new")))
+	form.Set("title", "Assign me")
+	form.Set("body", "body")
+	resp := h.postForm("/alice/asg/issues/new", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("issue create status = %d", resp.StatusCode)
+	}
+
+	page := h.get("/alice/asg/issues/1")
+	if !strings.Contains(page, "Nobody") {
+		t.Fatal("unassigned issue should show Nobody")
+	}
+	form = url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, page))
+	form.Set("assignee", "bob")
+	resp = h.postForm("/alice/asg/issues/1/assignee", form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("assign status = %d", resp.StatusCode)
+	}
+	page = h.get("/alice/asg/issues/1")
+	if strings.Contains(page, "Nobody") || !strings.Contains(page, "bob") {
+		t.Fatal("assignee not shown after assignment")
+	}
+
+	form = url.Values{}
+	form.Set("csrf", csrfTokenFromHTML(t, page))
+	form.Set("assignee", "")
+	resp = h.postForm("/alice/asg/issues/1/assignee", form)
+	resp.Body.Close()
+	if page := h.get("/alice/asg/issues/1"); !strings.Contains(page, "Nobody") {
+		t.Fatal("assignee not cleared")
 	}
 }

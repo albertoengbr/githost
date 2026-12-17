@@ -92,7 +92,6 @@ func (s *Service) Import(ctx context.Context, owner *store.User, name, remoteURL
 		_ = s.repos.Delete(ctx, repo)
 		return nil, fmt.Errorf("git clone %s: %v\n%s", remoteURL, err, out)
 	}
-	defer os.RemoveAll(tmpDir)
 
 	// Push everything from the mirror into the bare repo.
 	diskPath, err := s.repos.DiskPath(repo)

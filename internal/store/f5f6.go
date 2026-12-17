@@ -213,8 +213,19 @@ func (s *Store) EnqueueJob(ctx context.Context, kind, detail string, runAt time.
 	return err
 }
 
-// ClaimNextPendingJob atomically claims one pending job (or returns
-// ErrNotFound when the queue is empty).
+// PendingJobExists reports whether a job of kind is already queued or
+// running (used to avoid duplicating scheduled maintenance).
+func (s *Store) PendingJobExists(ctx context.Context, kind string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		"SELECT count(*) FROM jobs WHERE kind = ? AND status IN ('pending','running')", kind).Scan(&n)
+	return n > 0, err
+}
+
+// ClaimNextPendingJob atomically claims one due pending job (or returns
+// ErrNotFound when the queue is empty or everything is scheduled for
+// later). run_at is compared lexicographically: every write stores UTC
+// RFC3339, which sorts chronologically.
 func (s *Store) ClaimNextPendingJob(ctx context.Context) (*Job, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -223,7 +234,8 @@ func (s *Store) ClaimNextPendingJob(ctx context.Context) (*Job, error) {
 	defer tx.Rollback()
 
 	row := tx.QueryRowContext(ctx,
-		"SELECT id, kind, detail, run_at, created_at FROM jobs WHERE status = 'pending' ORDER BY run_at LIMIT 1")
+		"SELECT id, kind, detail, run_at, created_at FROM jobs WHERE status = 'pending' AND run_at <= ? ORDER BY run_at LIMIT 1",
+		nowUTC())
 	var j Job
 	var runAt, createdAt string
 	err = row.Scan(&j.ID, &j.Kind, &j.Detail, &runAt, &createdAt)
@@ -280,10 +292,7 @@ func (s *Store) RequeueStaleRunningJobs(ctx context.Context) (int64, error) {
 
 // ---------------------------------------------------------- repo import
 
-// ImportRepository clones a remote Git URL into a new GitHost repository.
-// The executor's allowlist is bypassed for this one operation because
-// the URL comes from the operator (not an anonymous user) — the CLI
-// validates the URL shape before calling.
+// ImportOptions describe one repository import.
 type ImportOptions struct {
 	RemoteURL   string
 	OwnerID     int64

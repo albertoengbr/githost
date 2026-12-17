@@ -10,6 +10,7 @@ import (
 	"githost.dev/githost/internal/events"
 	"githost.dev/githost/internal/git"
 	"githost.dev/githost/internal/markdown"
+	"githost.dev/githost/internal/permissions"
 	"githost.dev/githost/internal/prservice"
 	"githost.dev/githost/internal/store"
 )
@@ -210,12 +211,14 @@ func (h *Handler) issueDetail(w http.ResponseWriter, r *http.Request) {
 		Repo        repoView
 		ActiveTab   string
 		CanManage   bool
+		CanWrite    bool
 		Issue       issueView
 		Comments    []issueCommentView
 		Events      []eventView
 		Labels      []store.Label
 		IssueLabels map[int64]bool
 	}{pageData: pd, Repo: rc.view, ActiveTab: "issues", CanManage: rc.canManage,
+		CanWrite: rc.level >= permissions.Write,
 		Issue:    issueToView(issue),
 		Comments: commentViews, Events: eventViews, Labels: repoLabels,
 		IssueLabels: map[int64]bool{}}
@@ -250,7 +253,8 @@ func (h *Handler) issueComment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	http.Redirect(w, r, r.Header.Get("Referer"), http.StatusSeeOther)
+	// Fixed local target: never redirect to the unvalidated Referer header.
+	http.Redirect(w, r, "/"+rc.repo.Owner+"/"+rc.repo.Name+"/issues/"+strconv.FormatInt(number, 10), http.StatusSeeOther)
 }
 
 func (h *Handler) issueSetState(w http.ResponseWriter, r *http.Request) {
@@ -270,6 +274,12 @@ func (h *Handler) issueSetState(w http.ResponseWriter, r *http.Request) {
 	issue, err := h.deps.Store.IssueByNumber(r.Context(), rc.repo.ID, number)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	// Closing/reopening someone else's issue needs write access; the author
+	// may always close their own.
+	if issue.AuthorID != su.User.ID && rc.level < permissions.Write {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	state := "closed"
@@ -296,6 +306,11 @@ func (h *Handler) issueToggleLabel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Labels are triage: changing them needs write access.
+	if rc.level < permissions.Write {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
 	labelID, _ := strconv.ParseInt(r.PostFormValue("label_id"), 10, 64)
 	issue, err := h.deps.Store.IssueByNumber(r.Context(), rc.repo.ID, number)
@@ -309,6 +324,57 @@ func (h *Handler) issueToggleLabel(w http.ResponseWriter, r *http.Request) {
 		_ = h.deps.Store.AddIssueLabel(r.Context(), issue.ID, labelID, su.User.ID)
 	}
 	http.Redirect(w, r, "/"+rc.repo.Owner+"/"+rc.repo.Name+"/issues/"+strconv.FormatInt(number, 10), http.StatusSeeOther)
+}
+
+// issueAssign sets or clears the issue assignee. Assignment is triage:
+// it requires write access (or the instance admin, which owner/admin
+// already cover).
+func (h *Handler) issueAssign(w http.ResponseWriter, r *http.Request) {
+	_, su, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if !h.verifyCSRF(r, su.Session.ID) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	rc, ok := h.resolveRepo(w, r)
+	if !ok {
+		return
+	}
+	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	if err != nil || number < 1 {
+		http.NotFound(w, r)
+		return
+	}
+	back := "/" + rc.repo.Owner + "/" + rc.repo.Name + "/issues/" + strconv.FormatInt(number, 10)
+	if rc.level < permissions.Write {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	issue, err := h.deps.Store.IssueByNumber(r.Context(), rc.repo.ID, number)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	username := strings.TrimSpace(r.PostFormValue("assignee"))
+	var assigneeID int64
+	assigneeName := ""
+	if username != "" {
+		user, err := h.deps.Store.UserByUsername(r.Context(), store.NormalizeUsername(username))
+		if err != nil {
+			http.Redirect(w, r, back+"?msg=err-bad-request", http.StatusSeeOther)
+			return
+		}
+		assigneeID, assigneeName = user.ID, user.Username
+	}
+	if err := h.deps.Store.SetIssueAssignee(r.Context(), issue.ID, su.User.ID, assigneeID, assigneeName); err != nil {
+		h.logger.Error("issue_assign_failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // ------------------------------------------------------------------- PRs
@@ -624,6 +690,11 @@ func (h *Handler) pullMerge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Merging moves the base branch: it needs write access, not just read.
+	if rc.level < permissions.Write {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	number, _ := strconv.ParseInt(r.PathValue("number"), 10, 64)
 	if h.deps.Pulls == nil {
 		http.Error(w, "not configured", http.StatusServiceUnavailable)
@@ -677,6 +748,16 @@ func (h *Handler) pullSetState(w http.ResponseWriter, r *http.Request) {
 	pr, err := h.deps.Store.PullRequestByNumber(r.Context(), rc.repo.ID, number)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	// A merged pull request is final; only the author or a writer may
+	// close/reopen an open one.
+	if pr.State == "merged" {
+		http.Error(w, "merged pull requests cannot change state", http.StatusConflict)
+		return
+	}
+	if pr.AuthorID != su.User.ID && rc.level < permissions.Write {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	state := "closed"

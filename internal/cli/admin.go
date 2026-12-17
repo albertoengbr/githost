@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"githost.dev/githost/internal/auth"
 	"githost.dev/githost/internal/config"
 	"githost.dev/githost/internal/database"
 	"githost.dev/githost/internal/git"
+	"githost.dev/githost/internal/importsvc"
 	"githost.dev/githost/internal/permissions"
 	"githost.dev/githost/internal/reposervice"
 	"githost.dev/githost/internal/storage"
@@ -88,6 +90,8 @@ func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runAdminSetPassword(ctx, rest, stdin, stdout, stderr)
 	case "create-token":
 		return runAdminCreateToken(ctx, rest, stdout, stderr)
+	case "enqueue-job":
+		return runAdminEnqueueJob(ctx, rest, stdout, stderr)
 	case "add-ssh-key":
 		return runAdminAddSSHKey(ctx, rest, stdout, stderr)
 	case "list-users":
@@ -109,6 +113,7 @@ Subcommands:
   create-user    Create a user account (first user becomes an admin)
   set-password   Change a user's password (invalidates all sessions)
   create-token   Create an access token for a user
+  enqueue-job    Queue a maintenance job (retention, backup rotation)
   add-ssh-key    Register a public SSH key for a user
   list-users     List user accounts
 `)
@@ -303,6 +308,44 @@ func runAdminCreateToken(ctx context.Context, args []string, stdout, stderr io.W
 	return 0
 }
 
+func runAdminEnqueueJob(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("admin enqueue-job", "githost admin enqueue-job --kind KIND [--detail D] [--run-at RFC3339]", stderr)
+	cfgPath := configFlag(fs)
+	kind := fs.String("kind", "", "job kind: prune_sessions, prune_audit_events, prune_webhook_deliveries, rotate_backups")
+	detail := fs.String("detail", "", "kind-specific detail (retention days, or the backups directory for rotate_backups)")
+	runAt := fs.String("run-at", "", "when to run it (RFC3339; default: now)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *kind == "" {
+		fmt.Fprintln(stderr, "githost: --kind is required")
+		return 2
+	}
+	when := time.Now()
+	if *runAt != "" {
+		parsed, err := time.Parse(time.RFC3339, *runAt)
+		if err != nil {
+			fmt.Fprintf(stderr, "githost: --run-at: %v\n", err)
+			return 2
+		}
+		when = parsed
+	}
+
+	in, err := openInstance(ctx, *cfgPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "githost: %v\n", err)
+		return 1
+	}
+	defer in.Close()
+
+	if err := in.st.EnqueueJob(ctx, *kind, *detail, when); err != nil {
+		fmt.Fprintf(stderr, "githost: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "job %q enqueued for %s\n", *kind, when.UTC().Format(time.RFC3339))
+	return 0
+}
+
 func runAdminAddSSHKey(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("admin add-ssh-key", "githost admin add-ssh-key --username NAME (--key LINE | --key-file FILE) [flags]", stderr)
 	cfgPath := configFlag(fs)
@@ -390,6 +433,8 @@ func runRepo(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "create":
 		return runRepoCreate(ctx, rest, stdout, stderr)
+	case "import":
+		return runRepoImport(ctx, rest, stdout, stderr)
 	case "list":
 		return runRepoList(ctx, rest, stdout, stderr)
 	case "add-member":
@@ -413,6 +458,7 @@ func repoUsage(w io.Writer) {
 
 Subcommands:
   create         Create a repository (private by default)
+  import         Clone a remote repository into GitHost
   list           List repositories (all, or filtered by --owner)
   add-member     Grant a user access to a repository
   remove-member  Revoke a user's access
@@ -458,6 +504,50 @@ func runRepoCreate(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 1
 	}
 	fmt.Fprintf(stdout, "created %s/%s (%s, uuid %s)\n", repo.Owner, repo.Name, repo.Visibility, repo.UUID)
+	return 0
+}
+
+func runRepoImport(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("repo import", "githost repo import --owner NAME --url URL [--name NAME] [flags]", stderr)
+	cfgPath := configFlag(fs)
+	owner := fs.String("owner", "", "owner username")
+	name := fs.String("name", "", "repository name (default: derived from the URL)")
+	remoteURL := fs.String("url", "", "remote repository URL (http, https or git)")
+	visibility := fs.String("visibility", store.VisibilityPrivate, "private or public")
+	description := fs.String("description", "", "repository description")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *owner == "" || *remoteURL == "" {
+		fmt.Fprintln(stderr, "githost: --owner and --url are required")
+		return 2
+	}
+	if *name == "" {
+		*name = importsvc.SanitizeImportName(*remoteURL)
+	}
+	if *name == "" {
+		fmt.Fprintln(stderr, "githost: cannot derive a repository name from the URL; pass --name")
+		return 2
+	}
+
+	in, err := openInstance(ctx, *cfgPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "githost: %v\n", err)
+		return 1
+	}
+	defer in.Close()
+
+	ownerUser, err := in.st.UserByUsername(ctx, *owner)
+	if err != nil {
+		fmt.Fprintf(stderr, "githost: user %q not found\n", *owner)
+		return 1
+	}
+	repo, err := importsvc.New(in.svc, in.st).Import(ctx, ownerUser, *name, *remoteURL, *description, *visibility)
+	if err != nil {
+		fmt.Fprintf(stderr, "githost: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "imported %s/%s from %s (uuid %s)\n", repo.Owner, repo.Name, *remoteURL, repo.UUID)
 	return 0
 }
 

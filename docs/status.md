@@ -4,8 +4,8 @@
 IMPLEMENTING, TESTING, BLOCKED, ACCEPTED. Evidence is required for
 ACCEPTED; percentages are never used.
 
-Last updated: 2026-11-27 (post-F6 security hardening pass — see
-[testing/security-evidence.md](testing/security-evidence.md))
+Last updated: 2026-12-17 (entry points for releases/assets, packages, import and
+branch protection; job scheduling; authorization fixes)
 
 ## Phase summary
 
@@ -70,18 +70,18 @@ Last updated: 2026-11-27 (post-F6 security hardening pass — see
 | Collab | Pull Requests: create/detail with commits+diff+conflicts | ACCEPTED | internal/prservice (+e2e) |
 | Collab | PR reviews (approve/reject/comment) | ACCEPTED | prservice.Review; latest verdict wins |
 | Collab | Merge: 3 strategies (merge-commit/squash/ff-only) | ACCEPTED | git/merge.go plumbing; CAS on update-ref |
-| Collab | Branch protection (require_approval, glob patterns) | ACCEPTED | prservice.Merge; e2e proof |
+| Collab | Branch protection (require_approval, glob patterns) | ACCEPTED | prservice.Merge enforcement + repository settings UI; e2e proof |
 | Collab | Conflict detection (merge-tree --write-tree) | ACCEPTED | git ≥ 2.38; doctor checks floor |
-| Collab | Releases with assets | ACCEPTED | web/handlers_releases.go; F5/F6 pass |
+| Collab | Releases with assets | ACCEPTED | web/handlers_releases.go: draft → publish, manager upload, reader download, sha256 verified on upload and download (FR-404) |
 | Collab | MFA (TOTP + recovery codes) | ACCEPTED | internal/totp + handlers_mfa; replay-protected |
 | Collab | Git-backed Wiki / Git LFS | DEFERRED | post-MVP enhancement, not in F0–F6 charter |
 | Integ | Event bus (internal, synchronous) | ACCEPTED | internal/events (+tests); kinds: push, issue, PR |
 | Integ | Webhooks with HMAC-SHA256 signatures + delivery records | ACCEPTED | internal/webhooks (+tests with httptest) |
-| Integ | Repository import from remote URLs | ACCEPTED | internal/importsvc; http/https/git only |
-| Integ | Scheduled jobs (prune_sessions, rotate_backups) | ACCEPTED | internal/jobs; SQLite-as-queue with CAS |
+| Integ | Repository import from remote URLs | ACCEPTED | internal/importsvc; http/https/git only; `githost repo import` |
+| Integ | Scheduled jobs (prune_sessions, rotate_backups) | ACCEPTED | internal/jobs; SQLite-as-queue with CAS, run_at honored; the server schedules prune_sessions daily, rotate_backups prunes the directory in the job detail; retention jobs via `githost admin enqueue-job` |
 | Integ | Event emission from transports and handlers | ACCEPTED | push in httpgit, issue/PR in web handlers |
 | Expand | Search across issues and repositories | ACCEPTED | store.SearchIssues/SearchRepos (LIKE-based) |
-| Expand | Package registry with sha256 integrity | ACCEPTED | packages table; 100 MiB cap; metadata field |
+| Expand | Package registry with sha256 integrity | ACCEPTED | packages page: upload (write access), list and download with sha256 re-check; 100 MiB cap; metadata field |
 | Expand | Extension points (new event kinds, job kinds) | ACCEPTED | events.Bus.Subscribe + jobs kinds are one const |
 | Security | Webhook SSRF guard (registration + dial) + private-CIDR allowlist | ACCEPTED | internal/webhooks; T9 evidence |
 | Security | Webhook secrets sealed at rest + mandatory signature | ACCEPTED | internal/security/seal.go; migration on startup; T10 evidence |
@@ -89,7 +89,7 @@ Last updated: 2026-11-27 (post-F6 security hardening pass — see
 | Security | Token revocation on password change/reset | ACCEPTED | store.RevokeAllUserTokens in all three paths; T12 evidence |
 | Security | Per-account login/MFA throttling + timing equalization | ACCEPTED | auth.VerifyDummy + account limiter keys; T12 evidence |
 | Security | Trusted-proxy headers + optional concurrency cap | ACCEPTED | internal/httpserver/proxy.go; config opt-in |
-| Security | Retention job handlers for audit events and webhook deliveries | ACCEPTED (handler) | jobs.prune_*; 90 days default; enqueue path still pending (same as pre-existing job kinds) |
+| Security | Retention job handlers for audit events and webhook deliveries | ACCEPTED | jobs.prune_*; 90 days default; enqueue with `githost admin enqueue-job` |
 | Security | govulncheck in CI + Dependabot | ACCEPTED (informative) | ci.yml `vuln` job; .github/dependabot.yml |
 | Integrations | Webhooks/import/mirror/schedulers/runners | ACCEPTED | F5; see Integ rows above |
 | Expansion | Registry/search/extensions | ACCEPTED | F6; see Expand rows above |

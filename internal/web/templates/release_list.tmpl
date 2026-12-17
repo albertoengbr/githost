@@ -17,9 +17,32 @@
       {{if .Release.IsDraft}}<span class="badge badge-private">draft</span>{{end}}
     </div>
   </div>
+  {{if and .Release.IsDraft $.CanManage}}
+  <form method="post" action="/{{$owner}}/{{$name}}/releases/{{.Release.ID}}/publish" class="inline-form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit">Publish draft</button>
+  </form>
+  {{end}}
   <p class="muted">by {{.Release.Author}} · {{if .Release.IsDraft}}created {{timeago .Release.CreatedAt}}{{else}}published {{timeago .Release.PublishedAt}}{{end}}</p>
   {{if .NotesHTML}}
   <div class="markdown-body">{{.NotesHTML}}</div>
+  {{end}}
+  {{if .Assets}}
+  <ul class="asset-list">
+    {{range .Assets}}
+    <li>
+      <a href="/{{$owner}}/{{$name}}/releases/assets/{{.ID}}">{{.Filename}}</a>
+      <span class="muted">{{bytes .Size}} · sha256 {{printf "%.12s" .SHA256}}…</span>
+    </li>
+    {{end}}
+  </ul>
+  {{end}}
+  {{if $.CanManage}}
+  <form method="post" action="/{{$owner}}/{{$name}}/releases/{{.Release.ID}}/assets" enctype="multipart/form-data" class="inline-form">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="file" name="asset" required>
+    <button type="submit">Upload asset</button>
+  </form>
   {{end}}
 </div>
 {{end}}
